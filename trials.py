@@ -1,12 +1,12 @@
 """
-Clinical trial landscape tracker -- data layer.
+Data layer for the trial tracker.
 
-Pulls live studies from the ClinicalTrials.gov API v2 (free, no key) and
-turns the nested JSON into a tidy table a strategy / BD / commercial team
-can actually read: who is running what, in which phase, with how many
-patients, reading out when.
+Pulls studies from the ClinicalTrials.gov API (v2, free, no key needed)
+and turns the nested JSON into a normal table: who is running what, what
+phase it is in, how many patients they plan to enroll, and when it is
+supposed to finish.
 
-Author: Aanya Chakraborty (UC Berkeley) -- portfolio project.
+Aanya Chakraborty, UC Berkeley.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ ACTIVE_STATUSES = ["RECRUITING", "ACTIVE_NOT_RECRUITING", "NOT_YET_RECRUITING",
 
 def fetch_studies(condition: str, statuses=ACTIVE_STATUSES,
                   page_size: int = 1000) -> list[dict]:
-    """Fetch studies for a condition from ClinicalTrials.gov (API v2)."""
+    """Get every study for a condition from ClinicalTrials.gov."""
     params = {
         "query.cond": condition,
         "filter.overallStatus": ",".join(statuses),
@@ -34,7 +34,11 @@ def fetch_studies(condition: str, statuses=ACTIVE_STATUSES,
         "format": "json",
     }
     studies, token = [], None
-    while True:  # API pages at 1,000 studies; follow nextPageToken
+    # The API caps each response at 1,000 studies and hands back a
+    # nextPageToken if there are more. Migraine fits in one page, but
+    # something like "cancer" definitely does not, so keep going until
+    # the token runs out.
+    while True:
         if token:
             params["pageToken"] = token
         url = f"{API}?{urllib.parse.urlencode(params)}"
@@ -48,6 +52,8 @@ def fetch_studies(condition: str, statuses=ACTIVE_STATUSES,
 
 
 def _get(d: dict, *keys, default=None):
+    # Registry records are missing fields all the time. This walks down
+    # nested dicts and gives back the default instead of crashing.
     for k in keys:
         if not isinstance(d, dict):
             return default
@@ -56,7 +62,7 @@ def _get(d: dict, *keys, default=None):
 
 
 def parse_studies(studies: list[dict]) -> pd.DataFrame:
-    """Flatten ClinicalTrials.gov study JSON into one row per trial."""
+    """Turn the nested study JSON into one row per trial."""
     rows = []
     for s in studies:
         p = s.get("protocolSection", {})
@@ -67,6 +73,9 @@ def parse_studies(studies: list[dict]) -> pd.DataFrame:
         interventions = _get(p, "armsInterventionsModule", "interventions",
                              default=[]) or []
         outcomes = _get(p, "outcomesModule", "primaryOutcomes", default=[]) or []
+        # No phases listed usually means it is not a drug trial (device,
+        # behavioral, observational). I label those "NA" so they are easy
+        # to filter out later instead of silently dropping them here.
         phases = design.get("phases") or ["NA"]
         rows.append(
             {
@@ -86,12 +95,18 @@ def parse_studies(studies: list[dict]) -> pd.DataFrame:
                 "intervention_types": ", ".join(
                     sorted({i.get("type", "") for i in interventions if i.get("type")})
                 ),
+                # Only keeping the first primary outcome. Some trials list
+                # several, but the first one is usually the main one and
+                # joining them all makes the table unreadable.
                 "primary_outcome": outcomes[0].get("measure") if outcomes else None,
                 "url": f"https://clinicaltrials.gov/study/{ident.get('nctId')}",
             }
         )
     df = pd.DataFrame(rows)
     if not df.empty:
+        # Dates come back as "2027-03", "2027-03-15", sometimes just
+        # "2027". format="mixed" handles all of those, and anything it
+        # still cannot parse becomes NaT instead of an error.
         for col in ("start_date", "primary_completion"):
             df[col] = pd.to_datetime(df[col], errors="coerce", format="mixed")
         df = df.sort_values("primary_completion").reset_index(drop=True)
@@ -99,13 +114,13 @@ def parse_studies(studies: list[dict]) -> pd.DataFrame:
 
 
 def landscape(condition: str = "migraine") -> pd.DataFrame:
-    """One-call convenience: fetch + parse active trials for a condition."""
+    """Fetch and parse in one step. This is what the app calls."""
     return parse_studies(fetch_studies(condition))
 
 
-# --------------------------------------------------------------- summaries
+# Summary tables the dashboard charts are built from.
 def sponsor_leaderboard(df: pd.DataFrame, top: int = 10) -> pd.DataFrame:
-    """Trials and total planned enrollment by sponsor (industry first)."""
+    """How many trials each sponsor has, plus their planned enrollment."""
     out = (
         df.groupby(["sponsor", "sponsor_class"], dropna=False)
         .agg(trials=("nct_id", "count"), planned_enrollment=("enrollment", "sum"))
@@ -117,18 +132,24 @@ def sponsor_leaderboard(df: pd.DataFrame, top: int = 10) -> pd.DataFrame:
 
 
 def phase_mix(df: pd.DataFrame) -> pd.DataFrame:
+    """Just a count of trials per phase."""
     return df["phase"].value_counts().rename_axis("phase").reset_index(name="trials")
 
 
 def readout_timeline(df: pd.DataFrame) -> pd.DataFrame:
-    """Expected primary completions by year -- the 'when does news hit' view."""
+    """Primary completions grouped by year."""
     years = df["primary_completion"].dt.year.dropna().astype(int)
     return years.value_counts().sort_index().rename_axis("year").reset_index(name="trials")
 
 
 def upcoming_readouts(df: pd.DataFrame, months: int = 24,
                       today: date | None = None) -> pd.DataFrame:
-    """Trials completing within the next `months` -- near-term catalysts."""
+    """Trials finishing within the next `months` months.
+
+    24 months is the default because that is roughly the window where a
+    readout could actually change what a company does next. Anything
+    further out is mostly a guess anyway, since dates slip.
+    """
     today = pd.Timestamp(today or date.today())
     horizon = today + pd.DateOffset(months=months)
     mask = df["primary_completion"].between(today, horizon)
@@ -136,7 +157,7 @@ def upcoming_readouts(df: pd.DataFrame, months: int = 24,
 
 
 def headline_insights(df: pd.DataFrame, condition: str) -> list[str]:
-    """Auto-generated one-liners, the way you'd open a landscape deck."""
+    """A few summary lines for the top of the dashboard."""
     if df.empty:
         return [f"No active trials found for '{condition}'."]
     industry = df[df["sponsor_class"] == "INDUSTRY"]
@@ -144,14 +165,15 @@ def headline_insights(df: pd.DataFrame, condition: str) -> list[str]:
     top = sponsor_leaderboard(df, top=1).iloc[0]
     soon = upcoming_readouts(df, months=24)
     return [
-        f"{len(df)} active {condition} trials; {len(industry)} industry-sponsored "
-        f"({len(industry) / len(df):.0%}), {len(late)} in Phase 3/4.",
-        f"Most active sponsor: {top['sponsor']} with {int(top['trials'])} trials "
-        f"and ~{int(top['planned_enrollment']):,} planned patients.",
-        f"{len(soon)} trials reach primary completion in the next 24 months -- "
-        f"the near-term catalyst window.",
-        f"Total planned enrollment across active trials: "
-        f"~{int(df['enrollment'].fillna(0).sum()):,} patients.",
+        f"There are {len(df)} active {condition} trials. "
+        f"{len(industry)} are industry-sponsored "
+        f"({len(industry) / len(df):.0%}) and {len(late)} are in Phase 3 or 4.",
+        f"{top['sponsor']} has the most, with {int(top['trials'])} trials "
+        f"and about {int(top['planned_enrollment']):,} planned patients.",
+        f"{len(soon)} of them are supposed to finish in the next 24 months.",
+        f"Planned enrollment adds up to about "
+        f"{int(df['enrollment'].fillna(0).sum()):,} patients across all of "
+        f"them, though a few records have weirdly huge numbers in there.",
     ]
 
 
@@ -163,6 +185,6 @@ if __name__ == "__main__":
     print(f"\nActive {condition} trials: {len(df)}\n")
     for line in headline_insights(df, condition):
         print(" -", line)
-    print("\nTop sponsors:\n", sponsor_leaderboard(df).to_string(index=False))
-    print("\nPhase mix:\n", phase_mix(df).to_string(index=False))
-    print("\nReadouts by year:\n", readout_timeline(df).to_string(index=False))
+    print("\nSponsors with the most trials:\n", sponsor_leaderboard(df).to_string(index=False))
+    print("\nTrials by phase:\n", phase_mix(df).to_string(index=False))
+    print("\nFinishing by year:\n", readout_timeline(df).to_string(index=False))
