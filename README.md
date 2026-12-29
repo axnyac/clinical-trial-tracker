@@ -33,25 +33,3 @@ streamlit run app.py          # dashboard
 python trials.py migraine     # CLI summary for any condition
 python tests/test_trials.py   # offline tests
 ```
-
-## Caveats (the part that matters in an interview)
-
-- Registry data is sponsor-reported: completion dates slip and enrollment
-  is *planned*, not actual. One migraine registry study lists 212,880
-  planned patients — a reminder to sanity-check outliers before quoting
-  totals.
-- Phase "NA" (243 of 340 migraine trials) is mostly device, behavioral, and
-  observational work. The industry/phased filter is what turns a registry
-  dump into a competitive landscape.
-- A trial's existence ≠ a viable product: no efficacy, safety, or
-  commercial data here. Next step: join FDA approval / label data and
-  flag mechanism-of-action clusters (e.g. CGRP vs. gepants vs. devices).
-
-## Resume bullets
-
-- Built a live clinical-trial landscape tracker (Python, Streamlit,
-  ClinicalTrials.gov API) covering sponsor activity, phase mix, planned
-  enrollment, and 24-month readout catalysts for any therapeutic area.
-- Analyzed the migraine pipeline (340 active trials; 39 industry phased
-  drug trials led by Pfizer/AbbVie) and paired it with a HEOR
-  cost-effectiveness model to connect competitive dynamics to value.
