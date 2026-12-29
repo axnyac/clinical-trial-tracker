@@ -93,7 +93,7 @@ def parse_studies(studies: list[dict]) -> pd.DataFrame:
     df = pd.DataFrame(rows)
     if not df.empty:
         for col in ("start_date", "primary_completion"):
-            df[col] = pd.to_datetime(df[col], errors="coerce")
+            df[col] = pd.to_datetime(df[col], errors="coerce", format="mixed")
         df = df.sort_values("primary_completion").reset_index(drop=True)
     return df
 

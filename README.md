@@ -33,3 +33,10 @@ streamlit run app.py          # dashboard
 python trials.py migraine     # CLI summary for any condition
 python tests/test_trials.py   # offline tests
 ```
+
+## Testing
+
+16 offline tests in five layers (`python -m pytest tests/ -q`, CI on every
+push): parsing, robustness against malformed/partial registry records,
+summary correctness (leaderboard, phase mix, catalyst windows), mocked API
+pagination (no network in tests), and a 5,000-study scale test.
