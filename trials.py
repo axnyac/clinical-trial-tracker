@@ -12,6 +12,7 @@ Aanya Chakraborty, UC Berkeley.
 from __future__ import annotations
 
 import json
+import re
 import urllib.parse
 import urllib.request
 from datetime import date
@@ -51,6 +52,76 @@ def fetch_studies(condition: str, statuses=ACTIVE_STATUSES,
             return studies
 
 
+# Mechanism-of-action classes. These rules are deliberately migraine-
+# specific and deliberately conservative: I would rather a novel drug
+# land in "Other / not classified" than guess its mechanism from a code
+# name like EVO756. The one suffix I trust is -gepant, because that
+# suffix is the class (small-molecule CGRP receptor antagonists). I do
+# NOT use -mab the same way: plenty of antibodies in migraine are not
+# CGRP antibodies, so only the four named CGRP mAbs count.
+_MECHANISM_NAMES = {
+    "CGRP monoclonal antibody": [
+        "erenumab", "fremanezumab", "galcanezumab", "eptinezumab",
+        "aimovig", "ajovy", "emgality", "vyepti",
+    ],
+    "Gepant (CGRP antagonist)": [
+        "rimegepant", "ubrogepant", "atogepant", "zavegepant",
+        "nurtec", "ubrelvy", "qulipta", "zavzpret", "bhv-3000", "bhv3000",
+    ],
+    "Ditan (5-HT1F agonist)": ["lasmiditan", "reyvow"],
+    "Botulinum toxin": [
+        "botulinum", "onabotulinum", "incobotulinum", "abobotulinum",
+        "botox", "xeomin",
+    ],
+}
+# Comparator arms are not the experimental mechanism. "Placebo-Matching
+# Ubrogepant" would otherwise classify a trial by its placebo.
+_COMPARATOR_PREFIXES = ("placebo", "matching placebo", "standard of care",
+                        "sham", "usual care")
+
+
+def classify_mechanism(interventions: str,
+                       intervention_types: str = "") -> str:
+    """Bucket one trial by mechanism, from its intervention names.
+
+    One label per trial, so the counts add up to the number of trials.
+    A head-to-head between two classes gets "Multiple classes" instead
+    of being counted twice. Anything the rules do not recognize --
+    novel code-named drugs, older preventives, behavioral studies --
+    is "Other / not classified", which says more about my rules than
+    about the drug.
+    """
+    segments = [s.strip() for s in (interventions or "").split(";")
+                if s.strip()]
+    active = [s for s in segments
+              if not s.lower().startswith(_COMPARATOR_PREFIXES)]
+    text = " ".join(active).lower()
+
+    classes = set()
+    for label, names in _MECHANISM_NAMES.items():
+        if any(name in text for name in names):
+            classes.add(label)
+    # The -gepant / -ditan suffixes are class-defining, so a future
+    # drug I have never heard of still lands in the right bucket.
+    if re.search(r"\b\w*gepant\b", text):
+        classes.add("Gepant (CGRP antagonist)")
+    if re.search(r"\b\w*ditan\b", text):
+        classes.add("Ditan (5-HT1F agonist)")
+    # Devices are identified by the registry's intervention type, not
+    # by name -- device names are too varied to list. A sham-only
+    # segment was already dropped above, so a sham-controlled device
+    # trial still counts through its active device arm.
+    if any(s.lower().endswith("(device)") for s in active) or (
+            not segments and "DEVICE" in (intervention_types or "")):
+        classes.add("Device / neuromodulation")
+
+    if len(classes) > 1:
+        return "Multiple classes"
+    if classes:
+        return classes.pop()
+    return "Other / not classified"
+
+
 def _get(d: dict, *keys, default=None):
     # Registry records are missing fields all the time. This walks down
     # nested dicts and gives back the default instead of crashing.
@@ -77,6 +148,13 @@ def parse_studies(studies: list[dict]) -> pd.DataFrame:
         # behavioral, observational). I label those "NA" so they are easy
         # to filter out later instead of silently dropping them here.
         phases = design.get("phases") or ["NA"]
+        interventions_str = "; ".join(
+            f"{i.get('name')} ({i.get('type', '').title()})"
+            for i in interventions
+        )
+        intervention_types_str = ", ".join(
+            sorted({i.get("type", "") for i in interventions if i.get("type")})
+        )
         rows.append(
             {
                 "nct_id": ident.get("nctId"),
@@ -88,13 +166,10 @@ def parse_studies(studies: list[dict]) -> pd.DataFrame:
                 "enrollment": _get(design, "enrollmentInfo", "count"),
                 "start_date": _get(status, "startDateStruct", "date"),
                 "primary_completion": _get(status, "primaryCompletionDateStruct", "date"),
-                "interventions": "; ".join(
-                    f"{i.get('name')} ({i.get('type', '').title()})"
-                    for i in interventions
-                ),
-                "intervention_types": ", ".join(
-                    sorted({i.get("type", "") for i in interventions if i.get("type")})
-                ),
+                "interventions": interventions_str,
+                "intervention_types": intervention_types_str,
+                "mechanism": classify_mechanism(
+                    interventions_str, intervention_types_str),
                 # Only keeping the first primary outcome. Some trials list
                 # several, but the first one is usually the main one and
                 # joining them all makes the table unreadable.
@@ -134,6 +209,39 @@ def sponsor_leaderboard(df: pd.DataFrame, top: int = 10) -> pd.DataFrame:
 def phase_mix(df: pd.DataFrame) -> pd.DataFrame:
     """Just a count of trials per phase."""
     return df["phase"].value_counts().rename_axis("phase").reset_index(name="trials")
+
+
+def mechanism_landscape(df: pd.DataFrame) -> pd.DataFrame:
+    """Trials per mechanism class, with sponsor spread and late-stage count.
+
+    Sponsor count matters as much as trial count here: 15 gepant trials
+    from 2 sponsors is a duopoly, 15 from 10 sponsors is a gold rush,
+    and those mean different things competitively.
+    """
+    cols = ["mechanism", "trials", "share", "sponsors",
+            "planned_enrollment", "phase_3_or_4"]
+    if df.empty:
+        return pd.DataFrame(columns=cols)
+    work = df.copy()
+    if "mechanism" not in work.columns:
+        # Older snapshots (or a CSV someone hands back) may not have
+        # the column yet. Recompute it rather than crashing.
+        work["mechanism"] = [
+            classify_mechanism(i, t) for i, t in zip(
+                work.get("interventions", ""), work.get("intervention_types", ""))
+        ]
+    work["late"] = work["phase"].str.contains("Phase 3|Phase 4", na=False)
+    out = (
+        work.groupby("mechanism")
+        .agg(trials=("nct_id", "count"), sponsors=("sponsor", "nunique"),
+             planned_enrollment=("enrollment", "sum"),
+             phase_3_or_4=("late", "sum"))
+        .reset_index()
+    )
+    out["share"] = out["trials"] / len(work)
+    out = out.sort_values(["trials", "mechanism"],
+                          ascending=[False, True]).reset_index(drop=True)
+    return out[cols]
 
 
 def readout_timeline(df: pd.DataFrame) -> pd.DataFrame:
@@ -187,4 +295,7 @@ if __name__ == "__main__":
         print(" -", line)
     print("\nSponsors with the most trials:\n", sponsor_leaderboard(df).to_string(index=False))
     print("\nTrials by phase:\n", phase_mix(df).to_string(index=False))
+    print("\nTrials by mechanism (migraine rules; 'Other' is unclassified, "
+          "not unimportant):\n",
+          mechanism_landscape(df).to_string(index=False))
     print("\nFinishing by year:\n", readout_timeline(df).to_string(index=False))

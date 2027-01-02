@@ -11,6 +11,7 @@ import streamlit as st
 from trials import (
     headline_insights,
     landscape,
+    mechanism_landscape,
     phase_mix,
     readout_timeline,
     sponsor_leaderboard,
@@ -91,10 +92,39 @@ with col4:
         hide_index=True, use_container_width=True,
     )
 
+st.subheader("Trials by mechanism of action")
+st.caption(
+    "Rule-based buckets from intervention names, tuned for migraine: "
+    "CGRP monoclonal antibodies, gepants, ditans, botulinum toxin, and "
+    "devices. One label per trial, so the counts add up to the total. "
+    "'Other / not classified' is mostly novel code-named drugs and older "
+    "preventives my rules do not recognize -- it does not mean the "
+    "mechanism is unimportant. For conditions other than migraine, "
+    "expect most trials to land there."
+)
+mech = mechanism_landscape(df)
+col5, col6 = st.columns(2)
+with col5:
+    st.plotly_chart(
+        px.bar(mech, x="trials", y="mechanism", orientation="h",
+               title="Trials per mechanism class",
+               hover_data=["sponsors", "planned_enrollment", "phase_3_or_4"])
+        .update_layout(yaxis={"categoryorder": "total ascending"}),
+        use_container_width=True,
+    )
+with col6:
+    st.dataframe(
+        mech, hide_index=True, use_container_width=True,
+        column_config={
+            "share": st.column_config.NumberColumn("share", format="percent"),
+        },
+    )
+
 st.subheader("All of the trials")
 st.dataframe(
-    df[["nct_id", "title", "sponsor", "phase", "status", "enrollment",
-        "primary_completion", "interventions", "primary_outcome", "url"]],
+    df[["nct_id", "title", "sponsor", "phase", "mechanism", "status",
+        "enrollment", "primary_completion", "interventions",
+        "primary_outcome", "url"]],
     hide_index=True, use_container_width=True,
     column_config={"url": st.column_config.LinkColumn("ClinicalTrials.gov")},
 )

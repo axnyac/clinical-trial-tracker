@@ -28,7 +28,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import trials  # noqa: E402
 from trials import (  # noqa: E402
+    classify_mechanism,
     headline_insights,
+    mechanism_landscape,
     parse_studies,
     phase_mix,
     readout_timeline,
@@ -175,6 +177,78 @@ def test_headline_insights_content():
     assert "3 active migraine trials" in joined
     assert "Acme Pharma" in joined
     assert "No active" in headline_insights(parse_studies([]), "x")[0]
+
+
+# ------------------------------------------------------- 3b. mechanism classes
+def test_mechanism_known_classes():
+    assert classify_mechanism("Galcanezumab (Drug); Placebo (Drug)") == \
+        "CGRP monoclonal antibody"
+    assert classify_mechanism("Rimegepant 75 mg ODT (Drug)") == \
+        "Gepant (CGRP antagonist)"
+    assert classify_mechanism("Lasmiditan (Drug)") == "Ditan (5-HT1F agonist)"
+    assert classify_mechanism("Xeomin (Drug); Placebo (Drug)") == \
+        "Botulinum toxin"
+    assert classify_mechanism("Nerivio (REN device) (Device)", "DEVICE") == \
+        "Device / neuromodulation"
+
+
+def test_mechanism_suffix_rules_catch_unseen_drugs():
+    # A gepant/ditan nobody has named yet still classifies by suffix.
+    assert classify_mechanism("Futuregepant (Drug)") == \
+        "Gepant (CGRP antagonist)"
+    assert classify_mechanism("Newditan (Drug)") == "Ditan (5-HT1F agonist)"
+
+
+def test_mechanism_mab_suffix_alone_is_not_cgrp():
+    # The conservative call: -mab does not mean CGRP. A novel antibody
+    # stays unclassified rather than inflating the CGRP bucket.
+    assert classify_mechanism("Bocunebart (Drug); Placebo (Other)") == \
+        "Other / not classified"
+    assert classify_mechanism("Somepacapmab (Biological)") == \
+        "Other / not classified"
+    assert classify_mechanism("EVO756, Dose 1 (Drug); Placebo (Drug)") == \
+        "Other / not classified"
+
+
+def test_mechanism_ignores_placebo_and_comparator_arms():
+    # "Placebo-Matching Ubrogepant" is a placebo, not a gepant arm --
+    # but the real ubrogepant arm in the same trial still counts.
+    assert classify_mechanism(
+        "Ubrogepant (Drug); Placebo-Matching Ubrogepant (Drug)") == \
+        "Gepant (CGRP antagonist)"
+    assert classify_mechanism(
+        "Eptinezumab (Biological); Standard of Care (Other)") == \
+        "CGRP monoclonal antibody"
+    assert classify_mechanism("Placebo for Atogepant (Drug)") == \
+        "Other / not classified"
+
+
+def test_mechanism_multiple_classes_not_double_counted():
+    assert classify_mechanism(
+        "Erenumab (Drug); Rimegepant (Drug)") == "Multiple classes"
+    assert classify_mechanism("", "") == "Other / not classified"
+    assert classify_mechanism(None) == "Other / not classified"
+
+
+def test_mechanism_landscape_counts_and_share():
+    df = parse_studies([
+        make_study(nct="NCT00000001", sponsor="Pfizer",
+                   interventions=(("Rimegepant", "DRUG"), ("Placebo", "DRUG"))),
+        make_study(nct="NCT00000002", sponsor="AbbVie",
+                   interventions=(("Atogepant", "DRUG"),)),
+        make_study(nct="NCT00000003", sponsor="Lilly", phases=("PHASE2",),
+                   interventions=(("Galcanezumab", "DRUG"),)),
+        make_study(nct="NCT00000004", sponsor="NewCo", phases=("PHASE2",),
+                   interventions=(("XYZ-123", "DRUG"),)),
+    ])
+    assert list(df.mechanism)  # parse_studies adds the column
+    land = mechanism_landscape(df).set_index("mechanism")
+    assert land.loc["Gepant (CGRP antagonist)", "trials"] == 2
+    assert land.loc["Gepant (CGRP antagonist)", "sponsors"] == 2
+    assert land.loc["Gepant (CGRP antagonist)", "share"] == 0.5
+    assert land.loc["Gepant (CGRP antagonist)", "phase_3_or_4"] == 2
+    assert land["trials"].sum() == len(df)  # one label per trial
+    assert mechanism_landscape(parse_studies([])).empty
 
 
 # ----------------------------------------------------------------- 4. API client
